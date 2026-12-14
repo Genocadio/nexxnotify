@@ -15,6 +15,7 @@ import (
 type sendReq struct {
 	FlowID           string                          `json:"flow_id"`
 	ID               string                          `json:"id"`
+	TenantID         string                          `json:"tenant_id,omitempty"`
 	Variables        map[string]any                  `json:"variables,omitempty"`
 	Content          *flow.MessageContent            `json:"content,omitempty"`
 	ChannelContent   map[string]*flow.MessageContent `json:"channel_content,omitempty"`
@@ -146,7 +147,7 @@ func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	results := make([]sendDeliveryResult, 0)
 	for _, deliveries := range resolved {
 		for _, del := range deliveries {
-			result := s.dispatchDelivery(r.Context(), del)
+			result := s.dispatchResolved(r.Context(), req.TenantID, del)
 			results = append(results, result)
 		}
 	}

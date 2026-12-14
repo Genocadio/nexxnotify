@@ -130,6 +130,17 @@ func NewServer(log *slog.Logger, reg *provider.Registry, pool *pgxpool.Pool, que
 			r.Delete("/{id}/channels/{channelId}", s.deleteFlowChannel)
 		})
 
+		// Admin config (managed by Nexxauth only)
+		r.Route("/admin", func(r chi.Router) {
+			r.Get("/config", s.handleGetAdminConfig)
+			r.Put("/channels/{channel}", s.handlePutChannelSetting)
+			r.Post("/profiles", s.handleUpsertProfile)
+			r.Delete("/profiles/{id}", s.handleDeleteProfile)
+			r.Get("/tenants/{tenantId}/policy", s.handleGetTenantPolicy)
+			r.Put("/tenants/{tenantId}/policy", s.handlePutTenantPolicy)
+			r.Post("/test-send", s.handleTestSend)
+		})
+
 		// Send endpoint — triggers a flow with receivers
 		r.Post("/send", s.handleSend)
 	})
