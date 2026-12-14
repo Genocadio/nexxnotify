@@ -31,13 +31,6 @@ jobs:
       - name: Set up Buildx
         uses: docker/setup-buildx-action@v3
 
-      - name: Log in to Docker Hub
-        if: ${{ secrets.DOCKER_USERNAME != '' && secrets.DOCKER_PASSWORD != '' }}
-        uses: docker/login-action@v3
-        with:
-          username: ${{ secrets.DOCKER_USERNAME }}
-          password: ${{ secrets.DOCKER_PASSWORD }}
-
       - name: Log in to GHCR
         uses: docker/login-action@v3
         with:
@@ -49,11 +42,10 @@ jobs:
         id: meta
         uses: docker/metadata-action@v5
         with:
-          images: |
-            ghcr.io/genocadio/nexxnotify
-            genoyves/nexxnotify
+          images: ghcr.io/genocadio/nexxnotify
           tags: |
             type=raw,value=latest
+            type=sha
 
       - name: Build and push
         uses: docker/build-push-action@v5
