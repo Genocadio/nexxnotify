@@ -189,8 +189,15 @@ func TestIntegration_Send_VariablesOnly(t *testing.T) {
 		delivery := r.(map[string]any)
 		ch := delivery["channel"].(string)
 		channelsSeen[ch] = true
-		if delivery["status"] != "failed" {
-			t.Errorf("channel %s: expected status 'failed' (no provider), got %v", ch, delivery["status"])
+		switch ch {
+		case "email":
+			if delivery["status"] != "failed" {
+				t.Errorf("channel %s: expected status 'failed' (no provider), got %v", ch, delivery["status"])
+			}
+		case "sms":
+			if delivery["status"] != "skipped" {
+				t.Errorf("channel %s: expected status 'skipped' (channel disabled by default), got %v", ch, delivery["status"])
+			}
 		}
 	}
 	if !channelsSeen["sms"] {
