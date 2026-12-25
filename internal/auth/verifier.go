@@ -14,66 +14,18 @@ import (
 	"errors"
 	"fmt"
 	"strings"
-	"sync"
 	"time"
 )
 
 var (
-	ErrInvalidToken   = errors.New("invalid token format")
-	ErrExpiredToken   = errors.New("token has expired")
-	ErrTokenTooEarly  = errors.New("token not yet valid")
-	ErrInvalidIssuer  = errors.New("invalid token issuer (expected nexxauth)")
-	ErrInvalidAudience= errors.New("invalid token audience (expected nexxnotify)")
-	ErrMissingJTI     = errors.New("missing jti (token id)")
-	ErrReplayDetected = errors.New("token already used: replay rejected")
+	ErrInvalidToken     = errors.New("invalid token format")
+	ErrExpiredToken     = errors.New("token has expired")
+	ErrTokenTooEarly    = errors.New("token not yet valid")
+	ErrInvalidIssuer    = errors.New("invalid token issuer (expected nexxauth)")
+	ErrInvalidAudience  = errors.New("invalid token audience (expected nexxnotify)")
+	ErrMissingJTI       = errors.New("missing jti (token id)")
 	ErrInvalidSignature = errors.New("invalid token signature")
 )
-
-// NonceCache stores seen JTIs (JWT IDs) to prevent replay attacks.
-// Because tokens expire quickly (e.g. 60 seconds), nonces only need to be
-// retained until their expiration time.
-type NonceCache struct {
-	mu   sync.Mutex
-	seen map[string]int64 // jti -> expiration timestamp (unix)
-}
-
-func NewNonceCache() *NonceCache {
-	c := &NonceCache{
-		seen: make(map[string]int64),
-	}
-	return c
-}
-
-// CheckAndRecord returns ErrReplayDetected if the JTI was already seen.
-// Otherwise, it records the JTI with its expiration timestamp.
-func (c *NonceCache) CheckAndRecord(jti string, exp int64) error {
-	if jti == "" {
-		return ErrMissingJTI
-	}
-	now := time.Now().Unix()
-	if exp < now {
-		return ErrExpiredToken
-	}
-
-	c.mu.Lock()
-	defer c.mu.Unlock()
-
-	// Periodic cleanup of expired entries if map grows
-	if len(c.seen) > 200 {
-		for k, v := range c.seen {
-			if v < now {
-				delete(c.seen, k)
-			}
-		}
-	}
-
-	if _, exists := c.seen[jti]; exists {
-		return ErrReplayDetected
-	}
-
-	c.seen[jti] = exp
-	return nil
-}
 
 type Claims struct {
 	Issuer    string `json:"iss"`
@@ -94,7 +46,6 @@ type Verifier struct {
 	rsaPub     *rsa.PublicKey
 	ecdsaPub   *ecdsa.PublicKey
 	hmacSecret []byte
-	nonces     *NonceCache
 }
 
 // NewVerifier initializes a token verifier from a public key (PEM / Base64)
@@ -105,9 +56,7 @@ func NewVerifier(keyOrSecret string) (*Verifier, error) {
 		return nil, errors.New("empty key or secret provided")
 	}
 
-	v := &Verifier{
-		nonces: NewNonceCache(),
-	}
+	v := &Verifier{}
 
 	// 1. Try parsing as PEM
 	if strings.Contains(clean, "-----BEGIN") {
@@ -150,7 +99,8 @@ func NewVerifier(keyOrSecret string) (*Verifier, error) {
 	return v, nil
 }
 
-// VerifyToken validates the signature, claims, and ensures the JTI has not been replayed.
+// VerifyToken checks the signature and claims. It does not know which token
+// ids were already used: the caller claims Claims.JTI with a ReplayGuard.
 func (v *Verifier) VerifyToken(tokenStr string) (*Claims, error) {
 	parts := strings.Split(tokenStr, ".")
 	if len(parts) != 3 {
@@ -240,11 +190,9 @@ func (v *Verifier) VerifyToken(tokenStr string) (*Claims, error) {
 		return nil, ErrInvalidAudience
 	}
 
-	// Check JTI for replay attack prevention
-	if err := v.nonces.CheckAndRecord(c.JTI, c.ExpiresAt); err != nil {
-		return nil, err
+	if c.JTI == "" {
+		return nil, ErrMissingJTI
 	}
-
 	return &c, nil
 }
 

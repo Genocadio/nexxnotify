@@ -34,7 +34,7 @@ func generateTestEd25519Token(t *testing.T, privKey ed25519.PrivateKey, jti stri
 	return hB64 + "." + cB64 + "." + sigB64
 }
 
-func TestVerifierEd25519AndReplayPrevention(t *testing.T) {
+func TestVerifierEd25519(t *testing.T) {
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
@@ -65,10 +65,13 @@ func TestVerifierEd25519AndReplayPrevention(t *testing.T) {
 		t.Errorf("expected jti token-1, got %s", claims.JTI)
 	}
 
-	// Second verification of the SAME token must be REJECTED (Replay attack prevention!)
-	_, err = v.VerifyToken(token)
-	if err != ErrReplayDetected {
-		t.Fatalf("expected ErrReplayDetected, got: %v", err)
+	// Replays are refused by TokenIDs (a shared store), not by the verifier;
+	// see the httpapi integration tests.
+
+	// A token without an id cannot be checked for replay, so it is refused.
+	noID := generateTestEd25519Token(t, priv, "", 60*time.Second, "nexxauth", "nexxnotify")
+	if _, err := v.VerifyToken(noID); err != ErrMissingJTI {
+		t.Fatalf("expected ErrMissingJTI, got: %v", err)
 	}
 
 	// A different token with different JTI must succeed

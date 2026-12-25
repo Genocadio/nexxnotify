@@ -4,9 +4,12 @@ import (
 	"bytes"
 	"context"
 	"crypto/tls"
+	"errors"
 	"fmt"
+	"log/slog"
 	"net"
 	"net/smtp"
+	"net/textproto"
 	"time"
 
 	"github.com/nexxserve/nexxnotify/internal/config"
@@ -129,10 +132,11 @@ func (p *SMTP) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, err
 
 	client, err := smtp.NewClient(conn, p.cfg.Host)
 	if err != nil {
-		conn.Close()
-		return SendResult{}, fmt.Errorf("smtp: new client: %w", err)
+		return SendResult{}, errors.Join(fmt.Errorf("smtp: new client: %w", err), conn.Close())
 	}
-	defer client.Close()
+	// Quit ends the session once the message is accepted. This Close releases
+	// the connection after an earlier failure, whose error the caller gets.
+	defer closeQuietly(client)
 
 	// STARTTLS for non-465 ports
 	if p.cfg.Port != 465 {
@@ -158,7 +162,7 @@ func (p *SMTP) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, err
 
 	// Set recipient
 	if err := client.Rcpt(msg.To); err != nil {
-		return SendResult{}, fmt.Errorf("smtp: rcpt to: %w", err)
+		return SendResult{}, fmt.Errorf("smtp: rcpt to: %w", recipientRefusal(err))
 	}
 
 	// Send body
@@ -172,8 +176,11 @@ func (p *SMTP) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, err
 	if err := w.Close(); err != nil {
 		return SendResult{}, fmt.Errorf("smtp: close data: %w", err)
 	}
+	if err := client.Quit(); err != nil {
+		return SendResult{}, fmt.Errorf("smtp: quit: %w", err)
+	}
 
-	return SendResult{OK: true, Message: "sent via smtp"}, nil
+	return SendResult{OK: true}, nil
 }
 
 // tlsDial establishes a TLS connection directly (for port 465).
@@ -183,15 +190,33 @@ func tlsDial(dialer *net.Dialer, ctx context.Context, network, addr string) (net
 		return nil, err
 	}
 
-	host, _, _ := net.SplitHostPort(addr)
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return nil, errors.Join(fmt.Errorf("split %q: %w", addr, err), conn.Close())
+	}
 	tlsConn := tls.Client(conn, &tls.Config{
 		ServerName: host,
 	})
 
 	if err := tlsConn.HandshakeContext(ctx); err != nil {
-		conn.Close()
-		return nil, err
+		return nil, errors.Join(err, conn.Close())
 	}
 
 	return tlsConn, nil
+}
+
+// recipientRefusal marks a permanent "no such mailbox" answer (550, 551, 553)
+// as an invalid recipient; other errors pass through.
+func recipientRefusal(err error) error {
+	var reply *textproto.Error
+	if errors.As(err, &reply) && (reply.Code == 550 || reply.Code == 551 || reply.Code == 553) {
+		return &Rejection{Code: InvalidRecipient, Reason: "the receiving mail server refused the address"}
+	}
+	return err
+}
+
+func closeQuietly(c *smtp.Client) {
+	if err := c.Close(); err != nil && !errors.Is(err, net.ErrClosed) {
+		slog.Debug("smtp: close connection", "error", err)
+	}
 }

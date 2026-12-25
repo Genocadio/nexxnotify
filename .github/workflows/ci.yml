@@ -11,6 +11,20 @@ jobs:
     runs-on: ubuntu-latest
     permissions:
       contents: read
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: nexxnotify
+          POSTGRES_PASSWORD: nexxnotify
+          POSTGRES_DB: nexxnotify
+        ports:
+          - 5433:5432
+        options: >-
+          --health-cmd "pg_isready -U nexxnotify -d nexxnotify"
+          --health-interval 10s
+          --health-timeout 5s
+          --health-retries 5
     steps:
       - uses: actions/checkout@v4
 
@@ -19,8 +33,24 @@ jobs:
         with:
           go-version: "1.26"
 
+      - name: Check formatting
+        run: |
+          if [ -n "$(gofmt -l .)" ]; then
+            echo "gofmt found unformatted files:"
+            gofmt -l .
+            exit 1
+          fi
+
       - name: Vet
         run: go vet ./...
 
+      - name: Lint
+        uses: golangci/golangci-lint-action@v6
+        with:
+          version: latest
+
       - name: Test
-        run: go test ./...
+        env:
+          DATABASE_URL: postgres://nexxnotify:nexxnotify@localhost:5433/nexxnotify?sslmode=disable
+          NEXXNOTIFY_REQUIRE_DB: "true"
+        run: go test -race ./...

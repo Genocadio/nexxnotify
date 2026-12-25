@@ -17,6 +17,13 @@ type Carrier struct {
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
 }
 
+type ChannelSetting struct {
+	Channel         string             `json:"channel"`
+	Enabled         bool               `json:"enabled"`
+	DefaultProvider pgtype.Text        `json:"default_provider"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Country struct {
 	ID          uuid.UUID          `json:"id"`
 	Code        string             `json:"code"`
@@ -48,10 +55,45 @@ type FlowChannel struct {
 	CreatedAt          pgtype.Timestamptz `json:"created_at"`
 }
 
+type NotifyChannelSetting struct {
+	Scope     string             `json:"scope"`
+	TenantID  pgtype.Text        `json:"tenant_id"`
+	Channel   string             `json:"channel"`
+	Enabled   bool               `json:"enabled"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
+}
+
+type NotifyProviderProfile struct {
+	ID           uuid.UUID          `json:"id"`
+	Scope        string             `json:"scope"`
+	TenantID     pgtype.Text        `json:"tenant_id"`
+	Channel      string             `json:"channel"`
+	Provider     string             `json:"provider"`
+	Name         string             `json:"name"`
+	Config       []byte             `json:"config"`
+	Enabled      bool               `json:"enabled"`
+	IsDefault    bool               `json:"is_default"`
+	CreatedAt    pgtype.Timestamptz `json:"created_at"`
+	UpdatedAt    pgtype.Timestamptz `json:"updated_at"`
+	ConfigSealed pgtype.Text        `json:"config_sealed"`
+}
+
+type NotifyTenantPolicy struct {
+	TenantID        string             `json:"tenant_id"`
+	AllowTenantEnvs bool               `json:"allow_tenant_envs"`
+	UpdatedAt       pgtype.Timestamptz `json:"updated_at"`
+}
+
 type Provider struct {
 	ID          string             `json:"id"`
 	DisplayName string             `json:"display_name"`
 	CreatedAt   pgtype.Timestamptz `json:"created_at"`
+}
+
+type ProviderConfig struct {
+	Provider  string             `json:"provider"`
+	Config    []byte             `json:"config"`
+	UpdatedAt pgtype.Timestamptz `json:"updated_at"`
 }
 
 type ProviderCountryPricing struct {
@@ -73,4 +115,34 @@ type ProviderCountryPricingTier struct {
 	MaxVolume int64              `json:"max_volume"`
 	TierPrice string             `json:"tier_price"`
 	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type Send struct {
+	ID        string             `json:"id"`
+	TenantID  pgtype.Text        `json:"tenant_id"`
+	FlowID    string             `json:"flow_id"`
+	Status    string             `json:"status"`
+	CreatedAt pgtype.Timestamptz `json:"created_at"`
+}
+
+type SendResult struct {
+	ID                int64              `json:"id"`
+	SendID            string             `json:"send_id"`
+	Position          int32              `json:"position"`
+	Receiver          string             `json:"receiver"`
+	Channel           string             `json:"channel"`
+	Status            string             `json:"status"`
+	ErrorCode         pgtype.Text        `json:"error_code"`
+	Error             pgtype.Text        `json:"error"`
+	Provider          pgtype.Text        `json:"provider"`
+	ProfileID         *uuid.UUID         `json:"profile_id"`
+	ProviderMessageID pgtype.Text        `json:"provider_message_id"`
+	UpdatedAt         pgtype.Timestamptz `json:"updated_at"`
+	CallbackDueAt     pgtype.Timestamptz `json:"callback_due_at"`
+	CallbackAttempts  int32              `json:"callback_attempts"`
+}
+
+type UsedTokenID struct {
+	Jti       string             `json:"jti"`
+	ExpiresAt pgtype.Timestamptz `json:"expires_at"`
 }

@@ -31,7 +31,9 @@ CREATE TABLE IF NOT EXISTS notify_channel_settings (
     channel         TEXT NOT NULL CHECK (channel IN ('email','sms','whatsapp','push')),
     enabled         BOOLEAN NOT NULL DEFAULT true,
     updated_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
-    PRIMARY KEY (scope, tenant_id, channel),
+    -- Global rows have no tenant. A primary key would make tenant_id NOT NULL
+    -- and reject them, so uniqueness treats NULLs as equal instead (Postgres 15+).
+    CONSTRAINT notify_channel_settings_key UNIQUE NULLS NOT DISTINCT (scope, tenant_id, channel),
     CONSTRAINT notify_channel_settings_tenant_scope_chk
         CHECK ((scope = 'global' AND tenant_id IS NULL) OR (scope = 'tenant' AND tenant_id IS NOT NULL))
 );

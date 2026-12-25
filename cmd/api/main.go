@@ -2,36 +2,28 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"log/slog"
 	"net/http"
 	"os"
 	"os/signal"
-	"sort"
-	"strings"
+	"sync"
 	"syscall"
 	"time"
 
 	"github.com/jackc/pgx/v5/pgxpool"
-
 	"github.com/joho/godotenv"
 
+	"github.com/nexxserve/nexxnotify/internal/auth"
 	"github.com/nexxserve/nexxnotify/internal/config"
 	db "github.com/nexxserve/nexxnotify/internal/db"
 	"github.com/nexxserve/nexxnotify/internal/httpapi"
+	"github.com/nexxserve/nexxnotify/internal/notifyconfig"
 	"github.com/nexxserve/nexxnotify/internal/provider"
+	"github.com/nexxserve/nexxnotify/internal/sends"
 )
-
-var providerDisplayNames = map[string]string{
-	"smtp":    "SMTP",
-	"resend":  "Resend",
-	"ses":     "Amazon SES",
-	"twilio":  "Twilio",
-	"infobip": "Infobip",
-	"fcm":     "Firebase Cloud Messaging",
-}
 
 func main() {
 	logger := slog.New(slog.NewJSONHandler(os.Stdout, nil))
@@ -44,69 +36,116 @@ func main() {
 }
 
 func run(logger *slog.Logger) error {
-	_ = godotenv.Load()
-
+	if err := godotenv.Load(); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("load .env: %w", err)
+	}
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
 	}
-
+	if err := cfg.CheckProduction(); err != nil {
+		return err
+	}
+	if cfg.Security.DevMode {
+		logger.Warn("NEXXNOTIFY_DEV_MODE is on: callers may be unauthenticated and credentials use a public key; never run this in production")
+	}
 	reg, err := buildRegistry(cfg)
 	if err != nil {
 		return err
 	}
-
 	logProviders(logger, reg)
 
-	ctx := context.Background()
-	pool, err := connectPool(ctx, cfg.DatabaseURL)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+
+	pool, err := prepareDatabase(ctx, logger, cfg.DatabaseURL, reg)
 	if err != nil {
 		return err
 	}
 	defer pool.Close()
-	logger.Info("database connected", "url_masked", maskDatabaseURL(cfg.DatabaseURL))
 
-	if err := db.MigrateUp(cfg.DatabaseURL); err != nil {
+	box, err := cfg.Security.Box()
+	if err != nil {
+		return fmt.Errorf("encryption key: %w", err)
+	}
+	resealed, err := notifyconfig.NewStore(pool, box).Reseal(ctx)
+	if err != nil {
+		return fmt.Errorf("encrypt stored provider credentials: %w", err)
+	}
+	logger.Info("provider credentials sealed", "changed", resealed)
+
+	queries := db.New(pool)
+	notifier := sends.NewNotifier(queries, cfg.Security.CallbackURL, cfg.Security.CallbackSecrets, logger)
+	handler, err := httpapi.NewServer(httpapi.Options{
+		Log: logger, Registry: reg, Pool: pool, Box: box,
+		DevMode: cfg.Security.DevMode, APIKey: cfg.APIKey, PublicKey: cfg.PublicKey, AllowedIPs: cfg.AllowedIPs, TrustedProxies: cfg.Security.TrustedProxies,
+		TwilioStatusURL: cfg.Security.TwilioStatusURL(), TwilioAuthToken: cfg.Twilio.AuthToken,
+		NotifyNexxauth: notifier != nil,
+	})
+	if err != nil {
 		return err
 	}
-	logger.Info("migrations applied")
+	return serve(ctx, logger, cfg.Port, handler, backgroundJobs(queries, notifier))
+}
 
-	if err := seedProviders(ctx, pool, reg); err != nil {
-		return err
+func prepareDatabase(ctx context.Context, logger *slog.Logger, url string, reg *provider.Registry) (*pgxpool.Pool, error) {
+	pool, err := connectPool(ctx, url)
+	if err != nil {
+		return nil, err
 	}
-	logger.Info("providers seeded")
-
-	if err := seedVerificationFlows(ctx, pool); err != nil {
-		return err
+	logger.Info("database connected", "url_masked", maskDatabaseURL(url))
+	steps := []struct {
+		done string
+		run  func() error
+	}{
+		{"migrations applied", func() error { return db.MigrateUp(url) }},
+		{"providers seeded", func() error { return seedProviders(ctx, pool, reg) }},
+		{"verification flows seeded", func() error { return seedVerificationFlows(ctx, pool) }},
 	}
-	logger.Info("verification flows seeded")
+	for _, step := range steps {
+		if err := step.run(); err != nil {
+			pool.Close()
+			return nil, err
+		}
+		logger.Info(step.done)
+	}
+	return pool, nil
+}
 
+// serve runs the API and the background jobs until ctx is cancelled (SIGINT
+// or SIGTERM), then drains requests and stops the jobs.
+func serve(ctx context.Context, logger *slog.Logger, port string, handler http.Handler, jobs []job) error {
 	srv := &http.Server{
-		Addr:              ":" + cfg.Port,
-		Handler:           httpapi.NewServer(logger, reg, pool, db.New(pool), cfg.APIKey, cfg.PublicKey, cfg.AllowedIPs),
+		Addr:              ":" + port,
+		Handler:           handler,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      30 * time.Second,
 		IdleTimeout:       60 * time.Second,
 	}
+	jobsCtx, stopJobs := context.WithCancel(ctx)
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		runJobs(jobsCtx, logger, jobs)
+	}()
+	defer wg.Wait()
+	defer stopJobs()
 
 	errCh := make(chan error, 1)
 	go func() {
 		logger.Info("listening", "addr", srv.Addr)
 		errCh <- srv.ListenAndServe()
 	}()
-
-	stop := make(chan os.Signal, 1)
-	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-
 	select {
 	case err := <-errCh:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return err
+		if errors.Is(err, http.ErrServerClosed) {
+			return nil
 		}
-		return nil
-	case sig := <-stop:
-		logger.Info("shutting down", "signal", sig.String())
+		return err
+	case <-ctx.Done():
+		logger.Info("shutting down")
 		shutdownCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 		defer cancel()
 		return srv.Shutdown(shutdownCtx)
@@ -114,12 +153,12 @@ func run(logger *slog.Logger) error {
 }
 
 func connectPool(ctx context.Context, url string) (*pgxpool.Pool, error) {
+	cfg, err := pgxpool.ParseConfig(url)
+	if err != nil {
+		return nil, fmt.Errorf("parse database URL: %w", err)
+	}
 	var lastErr error
 	for attempt := 1; attempt <= 10; attempt++ {
-		cfg, err := pgxpool.ParseConfig(url)
-		if err != nil {
-			return nil, fmt.Errorf("parse database URL: %w", err)
-		}
 		pool, err := pgxpool.NewWithConfig(ctx, cfg)
 		if err != nil {
 			return nil, fmt.Errorf("create pool: %w", err)
@@ -132,185 +171,36 @@ func connectPool(ctx context.Context, url string) (*pgxpool.Pool, error) {
 		}
 		pool.Close()
 		lastErr = err
-		time.Sleep(time.Duration(attempt) * 500 * time.Millisecond)
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-time.After(time.Duration(attempt) * 500 * time.Millisecond):
+		}
 	}
 	return nil, fmt.Errorf("database unreachable after retries: %w", lastErr)
 }
 
-func seedProviders(ctx context.Context, pool *pgxpool.Pool, reg *provider.Registry) error {
-	q := db.New(pool)
-	for _, p := range reg.Providers() {
-		displayName, ok := providerDisplayNames[p.Name()]
-		if !ok {
-			displayName = strings.Title(p.Name())
-		}
-		if _, err := q.SeedProvider(ctx, db.SeedProviderParams{ID: p.Name(), DisplayName: displayName}); err != nil {
-			return fmt.Errorf("seed provider %s: %w", p.Name(), err)
-		}
-	}
-	return nil
-}
+// sendRetention is how long sends stay queryable; nexxauth follows a send for
+// 24 hours.
+const sendRetention = 7 * 24 * time.Hour
 
-// seedVerificationFlows creates the flows the nexxauth service relies on for
-// OTP and magic-link delivery (otp_email, otp_sms, link_email, link_sms) when
-// they do not exist yet. Idempotent by design: an existing flow or channel is
-// left untouched, so admin edits to templates or content survive restarts.
-func seedVerificationFlows(ctx context.Context, pool *pgxpool.Pool) error {
-	type flowSeed struct {
-		id, name, channel, variable string
-		subject, body, html         string
+func backgroundJobs(queries *db.Queries, notifier *sends.Notifier) []job {
+	store, tokenIDs := sends.NewStore(queries), auth.NewTokenIDs(queries)
+	jobs := []job{
+		{name: "prune sends", every: 10 * time.Minute, run: func(ctx context.Context) error {
+			_, err := store.Prune(ctx, sendRetention)
+			return err
+		}},
+		{name: "prune token ids", every: 10 * time.Minute, run: func(ctx context.Context) error {
+			_, err := tokenIDs.Prune(ctx)
+			return err
+		}},
 	}
-	seeds := []flowSeed{
-		{
-			id: "otp_email", name: "Verification code (email)", channel: "email", variable: "code",
-			subject: "Your Nexxserve verification code",
-			body:    "Your Nexxserve verification code is {{code}}. It expires in a few minutes.",
-			html:    "<p>Your Nexxserve verification code is <strong>{{code}}</strong>. It expires in a few minutes.</p>",
-		},
-		{
-			id: "otp_sms", name: "Verification code (SMS)", channel: "sms", variable: "code",
-			body: "Your Nexxserve verification code is {{code}}.",
-		},
-		{
-			id: "link_email", name: "Verification link (email)", channel: "email", variable: "link",
-			subject: "Verify your Nexxserve account",
-			body:    "Click this link to complete verification: {{link}}",
-			html:    "<p>Click <a href=\"{{link}}\">here</a> to complete verification. This link expires in 30 minutes.</p>",
-		},
-		{
-			id: "link_sms", name: "Verification link (SMS)", channel: "sms", variable: "link",
-			body: "Complete verification here: {{link}}",
-		},
+	if notifier != nil {
+		jobs = append(jobs, job{name: "status callbacks", every: 5 * time.Second, run: func(ctx context.Context) error {
+			_, err := notifier.RunOnce(ctx)
+			return err
+		}})
 	}
-
-	for _, s := range seeds {
-		inputContract, err := json.Marshal(map[string]any{
-			"allows_content":   false,
-			"allows_variables": true,
-			"variables": map[string]any{
-				s.variable: map[string]any{"type": "string", "required": true},
-			},
-		})
-		if err != nil {
-			return fmt.Errorf("seed flow %s: marshal input contract: %w", s.id, err)
-		}
-
-		content := map[string]any{"body": s.body}
-		if s.subject != "" {
-			content["subject"] = s.subject
-		}
-		if s.html != "" {
-			content["html"] = s.html
-		}
-		defaultContent, err := json.Marshal(content)
-		if err != nil {
-			return fmt.Errorf("seed flow %s: marshal default content: %w", s.id, err)
-		}
-		requiredVars, err := json.Marshal([]string{s.variable})
-		if err != nil {
-			return fmt.Errorf("seed flow %s: marshal required variables: %w", s.id, err)
-		}
-
-		if _, err := pool.Exec(ctx, `
-INSERT INTO flows (id, name, active, input_contract)
-VALUES ($1, $2, true, $3::jsonb)
-ON CONFLICT (id) DO NOTHING`, s.id, s.name, string(inputContract)); err != nil {
-			return fmt.Errorf("seed flow %s: %w", s.id, err)
-		}
-		if _, err := pool.Exec(ctx, `
-INSERT INTO flow_channels (flow_id, channel, enabled, uses_template, default_content, required_variables, channel_config)
-VALUES ($1, $2, true, false, $3::jsonb, $4::jsonb, '{}'::jsonb)
-ON CONFLICT (flow_id, channel) DO NOTHING`, s.id, s.channel, string(defaultContent), string(requiredVars)); err != nil {
-			return fmt.Errorf("seed flow channel %s/%s: %w", s.id, s.channel, err)
-		}
-	}
-	return nil
-}
-
-func maskDatabaseURL(url string) string {
-	if i := strings.Index(url, "@"); i > 0 {
-		schemeEnd := strings.Index(url, "://")
-		if schemeEnd > 0 && strings.Contains(url[schemeEnd+3:i], ":") {
-			return url[:schemeEnd+3] + "***:***" + url[i:]
-		}
-	}
-	return url
-}
-
-func buildRegistry(cfg *config.Config) (*provider.Registry, error) {
-	overrides := map[provider.Channel]string{}
-	for ch, name := range map[provider.Channel]string{
-		provider.Email:    cfg.Defaults.Email,
-		provider.SMS:      cfg.Defaults.SMS,
-		provider.WhatsApp: cfg.Defaults.WhatsApp,
-		provider.Push:     cfg.Defaults.Push,
-	} {
-		if name != "" {
-			overrides[ch] = name
-		}
-	}
-
-	reg := provider.NewRegistry([]provider.Provider{
-		provider.NewSMTP(cfg.SMTP),
-		provider.NewResend(cfg.Resend),
-		provider.NewSES(cfg.SES),
-		provider.NewTwilio(cfg.Twilio),
-		provider.NewInfobip(cfg.Infobip),
-		provider.NewFCM(cfg.FCM),
-	}, overrides)
-
-	var errs []string
-	for _, ch := range provider.AllChannels {
-		name, hasOverride := overrides[ch]
-		if !hasOverride {
-			continue
-		}
-		p, ok := reg.ByName(name)
-		if !ok {
-			errs = append(errs, fmt.Sprintf("DEFAULT_%s_PROVIDER=%q: unknown provider (known: smtp, resend, ses, twilio, infobip, fcm)", strings.ToUpper(string(ch)), name))
-			continue
-		}
-		st, ok := provider.StatusFor(p, ch)
-		if !ok || !st.Configured {
-			errs = append(errs, fmt.Sprintf("DEFAULT_%s_PROVIDER=%q: provider %q is not configured for channel %q", strings.ToUpper(string(ch)), name, name, ch))
-		}
-	}
-	if len(errs) > 0 {
-		sort.Strings(errs)
-		return nil, fmt.Errorf("invalid default provider config:\n  - %s", strings.Join(errs, "\n  - "))
-	}
-	return reg, nil
-}
-
-func logProviders(logger *slog.Logger, reg *provider.Registry) {
-	for _, p := range reg.Providers() {
-		for _, cs := range p.Channels() {
-			base := []any{"provider", p.Name(), "channel", string(cs.Channel)}
-			if !cs.Configured {
-				logger.Info("provider channel not configured", base...)
-				continue
-			}
-			base = append(base, "is_default", reg.IsDefault(p.Name(), cs.Channel))
-			for _, k := range sortedKeys(cs.Settings) {
-				base = append(base, k, cs.Settings[k])
-			}
-			logger.Info("provider channel ready", base...)
-		}
-	}
-	for _, ch := range provider.AllChannels {
-		if name, ok := reg.Default(ch); ok {
-			logger.Info("default provider resolved", "channel", string(ch), "provider", name)
-		} else {
-			logger.Warn("no default provider", "channel", string(ch))
-		}
-	}
-}
-
-func sortedKeys(m map[string]string) []string {
-	keys := make([]string, 0, len(m))
-	for k := range m {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys
+	return jobs
 }

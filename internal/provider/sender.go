@@ -33,8 +33,11 @@ type PushMessage struct {
 
 // SendResult is the outcome of a send operation.
 type SendResult struct {
-	OK      bool
-	Message string // provider message ID or error description
+	OK bool
+	// Message is the provider's message id, when it gives one.
+	Message string
+	// Provider names the provider that sent it (set by the registry).
+	Provider string
 }
 
 // Sender dispatches messages through a provider. Each provider
@@ -167,6 +170,7 @@ func (r *Registry) dispatchWithFailover(ctx context.Context, channel Channel,
 	for _, p := range providers {
 		res, err := retryTransient(ctx, func() (SendResult, error) { return send(p) })
 		if err == nil {
+			res.Provider = p.Name()
 			return res, nil
 		}
 		lastErr = fmt.Errorf("%s: %w", p.Name(), err)

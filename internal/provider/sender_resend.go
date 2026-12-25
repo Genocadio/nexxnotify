@@ -5,8 +5,8 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
+	"strings"
 	"time"
 )
 
@@ -60,12 +60,12 @@ func (p *Resend) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, e
 	if err != nil {
 		return SendResult{}, fmt.Errorf("resend: send request: %w", err)
 	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-
+	respBody, err := readResponse(resp)
+	if err != nil {
+		return SendResult{}, fmt.Errorf("resend: %w", err)
+	}
 	if resp.StatusCode >= 300 {
-		return SendResult{}, fmt.Errorf("resend: API error %d: %s", resp.StatusCode, string(respBody))
+		return SendResult{}, resendFailure(resp.StatusCode, respBody)
 	}
 
 	var sendResp resendSendResponse
@@ -74,4 +74,20 @@ func (p *Resend) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, e
 	}
 
 	return SendResult{OK: true, Message: sendResp.ID}, nil
+}
+
+type resendError struct {
+	Name    string `json:"name"`
+	Message string `json:"message"`
+}
+
+// resendFailure keeps the provider's wording out of the error unless it is a
+// recipient problem: a 422 validation error on the address.
+func resendFailure(status int, body []byte) error {
+	var apiErr resendError
+	if err := json.Unmarshal(body, &apiErr); err == nil && status == http.StatusUnprocessableEntity &&
+		apiErr.Name == "validation_error" && strings.Contains(strings.ToLower(apiErr.Message), "to") {
+		return fmt.Errorf("resend: %w", &Rejection{Code: InvalidRecipient, Reason: apiErr.Message})
+	}
+	return fmt.Errorf("resend: API error %d: %s", status, apiErr.Name)
 }

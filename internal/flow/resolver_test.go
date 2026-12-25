@@ -4,8 +4,6 @@ import (
 	"testing"
 )
 
-func boolPtr(b bool) *bool { return &b }
-
 func TestValidateRequest(t *testing.T) {
 	fc := &FlowConfig{
 		ID:     "test-flow",

@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -40,3 +41,16 @@ func pgErrorCode(err error) string {
 func isUniqueViolation(err error) bool { return pgErrorCode(err) == "23505" }
 
 func isFKViolation(err error) bool { return pgErrorCode(err) == "23503" }
+
+func writeJSON(w http.ResponseWriter, status int, v any) {
+	var buf bytes.Buffer
+	if err := json.NewEncoder(&buf).Encode(v); err != nil {
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.WriteHeader(status)
+	// The status line is already sent; a failed write means the client left.
+	_, _ = w.Write(buf.Bytes())
+}

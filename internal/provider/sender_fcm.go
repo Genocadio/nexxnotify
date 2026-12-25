@@ -4,7 +4,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -79,10 +78,10 @@ func (p *FCM) SendPush(ctx context.Context, msg PushMessage) (SendResult, error)
 	if err != nil {
 		return SendResult{}, fmt.Errorf("fcm: send request: %w", err)
 	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
-
+	respBody, err := readResponse(resp)
+	if err != nil {
+		return SendResult{}, fmt.Errorf("fcm: %w", err)
+	}
 	if resp.StatusCode >= 300 {
 		return SendResult{}, fmt.Errorf("fcm: API error %d: %s", resp.StatusCode, string(respBody))
 	}
@@ -130,9 +129,10 @@ func (p *FCM) getAccessToken(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("token request: %w", err)
 	}
-	defer resp.Body.Close()
-
-	respBody, _ := io.ReadAll(resp.Body)
+	respBody, err := readResponse(resp)
+	if err != nil {
+		return "", fmt.Errorf("token %w", err)
+	}
 
 	if resp.StatusCode >= 300 {
 		return "", fmt.Errorf("token exchange error %d: %s", resp.StatusCode, string(respBody))

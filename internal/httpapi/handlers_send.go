@@ -3,14 +3,19 @@ package httpapi
 import (
 	"context"
 	"errors"
-	"fmt"
+	"maps"
 	"net/http"
+	"slices"
 	"strings"
 
-	"github.com/jackc/pgx/v5"
+	"github.com/go-chi/chi/v5"
 
 	"github.com/nexxserve/nexxnotify/internal/flow"
+	"github.com/nexxserve/nexxnotify/internal/sends"
 )
+
+// maxSendIDLength bounds caller-chosen send ids.
+const maxSendIDLength = 200
 
 type sendReq struct {
 	FlowID           string                          `json:"flow_id"`
@@ -30,212 +35,132 @@ type sendResponse struct {
 }
 
 type sendDeliveryResult struct {
-	Receiver string `json:"receiver"`
-	Channel  string `json:"channel"`
-	Status   string `json:"status"`
-	Error    string `json:"error,omitempty"`
+	Receiver  string `json:"receiver"`
+	Channel   string `json:"channel"`
+	Status    string `json:"status"`
+	ErrorCode string `json:"error_code,omitempty"`
+	Error     string `json:"error,omitempty"`
 }
 
-// handleSend triggers a flow with receivers and dispatches to providers.
+// handleSend triggers a flow for its receivers.
 //
-// POST /send
+//	POST /send
+//	{ "flow_id": "otp_sms", "id": "<caller's unique id>", "tenant_id": "42",
+//	  "variables": { "code": "123456" }, "receivers": [ { "name": "Ada", "phone": "+250788000000" } ] }
 //
-//	{
-//	  "flow_id": "flow_order_shipped",
-//	  "id": "ntf_abc123",
-//	  "variables": {
-//	    "customerName": "John",
-//	    "trackingId": "TRK123"
-//	  },
-//	  "receivers": [
-//	    { "name": "John Doe", "email": "john@example.com", "phone": "+1234567890" }
-//	  ]
-//	}
+// A request repeating an earlier id gets the earlier answer instead of a second
+// send. Results are kept, so GET /sends/{id} can report later delivery.
 func (s *Server) handleSend(w http.ResponseWriter, r *http.Request) {
 	var req sendReq
 	if !decodeJSON(w, r, &req) {
 		return
 	}
-	req.FlowID = strings.TrimSpace(req.FlowID)
-	req.ID = strings.TrimSpace(req.ID)
-
-	if req.FlowID == "" {
-		errJSON(w, http.StatusBadRequest, "flow_id is required")
+	if msg := req.validate(); msg != "" {
+		errJSON(w, http.StatusBadRequest, msg)
 		return
 	}
-	if len(req.Receivers) == 0 {
-		errJSON(w, http.StatusBadRequest, "at least one receiver is required")
+	resolved, status, msg := s.resolveSend(r.Context(), req)
+	if status != 0 {
+		errJSON(w, status, msg)
 		return
 	}
-
-	// Load flow from DB
-	flowRow, err := s.queries.GetFlow(r.Context(), req.FlowID)
-	if err != nil {
-		if errors.Is(err, pgx.ErrNoRows) {
-			errJSON(w, http.StatusNotFound, "flow not found")
-			return
-		}
-		s.log.Error("get flow for send", "error", err)
+	id, earlier, err := s.sends.Begin(r.Context(), req.ID, req.TenantID, req.FlowID)
+	switch {
+	case errors.Is(err, sends.ErrInProgress), errors.Is(err, sends.ErrIDTaken):
+		errJSON(w, http.StatusConflict, err.Error())
+		return
+	case err != nil:
+		s.log.Error("begin send", "error", err)
 		errJSON(w, http.StatusInternalServerError, "internal error")
 		return
-	}
-
-	// Load flow channels
-	dbChannels, err := s.queries.ListFlowChannels(r.Context(), req.FlowID)
-	if err != nil {
-		s.log.Error("list flow channels for send", "error", err)
-		errJSON(w, http.StatusInternalServerError, "internal error")
+	case earlier != nil:
+		writeJSON(w, http.StatusOK, responseFor(earlier.ID, earlier.Status, earlier.Results))
 		return
 	}
-
-	// Build flow config
-	inputContract, err := flow.ParseInputContract(flowRow.InputContract)
-	if err != nil {
-		s.log.Error("parse input contract", "error", err)
-		errJSON(w, http.StatusInternalServerError, "internal error")
-		return
+	results := s.dispatchAll(r.Context(), id, req.TenantID, resolved)
+	overall := sends.OverallStatus(results)
+	// Recorded even if the caller hung up: the messages went out.
+	if err := s.sends.Finish(context.WithoutCancel(r.Context()), id, overall); err != nil {
+		s.log.Error("finish send", "send_id", id, "error", err)
 	}
-
-	fc := &flow.FlowConfig{
-		ID:       flowRow.ID,
-		Name:     flowRow.Name,
-		Active:   flowRow.Active,
-		Input:    inputContract,
-		Channels: make([]flow.ChannelConfig, 0, len(dbChannels)),
-	}
-
-	for _, dbCh := range dbChannels {
-		dc, _ := flow.ParseDefaultContent(dbCh.DefaultContent)
-		rv, _ := flow.ParseRequiredVariables(dbCh.RequiredVariables)
-		tpo, _ := flow.ParseTemplateParamOrder(dbCh.TemplateParamOrder)
-		cc, _ := flow.ParseChannelConfig(dbCh.ChannelConfig)
-
-		chCfg := flow.ChannelConfig{
-			Channel:            dbCh.Channel,
-			Enabled:            dbCh.Enabled,
-			UsesTemplate:       dbCh.UsesTemplate,
-			DefaultContent:     dc,
-			RequiredVariables:  rv,
-			TemplateParamOrder: tpo,
-			ChannelConfig:      cc,
-		}
-		if dbCh.TemplateName.Valid {
-			chCfg.TemplateName = dbCh.TemplateName.String
-		}
-		fc.Channels = append(fc.Channels, chCfg)
-	}
-
-	// Build send request for resolver
-	sendReq := &flow.ReceiveRequest{
-		FlowID:           req.FlowID,
-		ID:               req.ID,
-		Variables:        req.Variables,
-		Content:          req.Content,
-		ChannelContent:   req.ChannelContent,
-		ChannelVariables: req.ChannelVariables,
-		Receivers:        req.Receivers,
-	}
-
-	// Resolve
-	resolved, err := flow.Resolve(fc, sendReq)
-	if err != nil {
-		errJSON(w, http.StatusBadRequest, err.Error())
-		return
-	}
-
-	// Dispatch
-	results := make([]sendDeliveryResult, 0)
-	for _, deliveries := range resolved {
-		for _, del := range deliveries {
-			result := s.dispatchResolved(r.Context(), req.TenantID, del)
-			results = append(results, result)
-		}
-	}
-
-	status := "completed"
-	for _, r := range results {
-		if r.Status == "failed" {
-			status = "partial_failure"
-			break
-		}
-	}
-
-	respID := req.ID
-	if respID == "" {
-		respID = "auto"
-	}
-
-	writeJSON(w, http.StatusOK, sendResponse{
-		ID:      respID,
-		Status:  status,
-		Results: results,
-	})
+	writeJSON(w, http.StatusOK, responseFor(id, overall, results))
 }
 
-// dispatchDelivery sends a single resolved delivery through the appropriate provider.
-func (s *Server) dispatchDelivery(ctx context.Context, del flow.ResolvedDelivery) sendDeliveryResult {
-	ch := del.Payload.Channel
-	content := del.Payload.Content
-	if content == nil {
-		content = &flow.MessageContent{}
+func (req *sendReq) validate() string {
+	req.FlowID = strings.TrimSpace(req.FlowID)
+	req.ID = strings.TrimSpace(req.ID)
+	req.TenantID = strings.TrimSpace(req.TenantID)
+	switch {
+	case req.FlowID == "":
+		return "flow_id is required"
+	case len(req.ID) > maxSendIDLength:
+		return "id is too long"
+	case len(req.Receivers) == 0:
+		return "at least one receiver is required"
 	}
+	return ""
+}
 
-	result := sendDeliveryResult{
-		Receiver: del.Receiver.Name,
-		Channel:  ch,
+// resolveSend loads the flow and works out every delivery. A non-zero status
+// is the HTTP error to answer with.
+func (s *Server) resolveSend(ctx context.Context, req sendReq) (map[string][]flow.ResolvedDelivery, int, string) {
+	fc, err := s.loadFlow(ctx, req.FlowID)
+	if errors.Is(err, errFlowNotFound) {
+		return nil, http.StatusNotFound, "flow not found"
 	}
-
-	// Determine the target address based on channel
-	to := ""
-	switch ch {
-	case "email":
-		to = del.Receiver.Email
-	case "sms", "whatsapp":
-		to = del.Receiver.Phone
-	case "fcm", "push":
-		to = del.Receiver.FCMToken
+	if err != nil {
+		s.log.Error("load flow for send", "flow_id", req.FlowID, "error", err)
+		return nil, http.StatusInternalServerError, "internal error"
 	}
-
-	if to == "" {
-		result.Status = "skipped"
-		result.Error = fmt.Sprintf("no %s address for receiver", ch)
-		return result
+	resolved, err := flow.Resolve(fc, &flow.ReceiveRequest{
+		FlowID: req.FlowID, ID: req.ID, Variables: req.Variables, Content: req.Content,
+		ChannelContent: req.ChannelContent, ChannelVariables: req.ChannelVariables, Receivers: req.Receivers,
+	})
+	if err != nil {
+		return nil, http.StatusBadRequest, err.Error() // the resolver's messages describe the request
 	}
+	return resolved, 0, ""
+}
 
-	// Dispatch through the provider registry
-	var sendErr error
-	switch ch {
-	case "email":
-		htmlBody := content.HTML
-		textBody := content.Body
-		if htmlBody == "" {
-			htmlBody = textBody
-		}
-		_, sendErr = s.registry.DispatchEmail(ctx, to, content.Subject, htmlBody, textBody)
-	case "sms":
-		_, sendErr = s.registry.DispatchSMS(ctx, to, content.Body)
-	case "whatsapp":
-		_, sendErr = s.registry.DispatchWhatsApp(ctx, to, content.Body)
-	case "fcm", "push":
-		data := make(map[string]string)
-		if content.Data != nil {
-			for k, v := range content.Data {
-				data[k] = fmt.Sprintf("%v", v)
+// dispatchAll sends every delivery and records each result as soon as it is
+// known, so a provider's early delivery report finds its message. Keys are
+// visited in order so results keep the same positions on every read.
+func (s *Server) dispatchAll(ctx context.Context, sendID, tenantID string, resolved map[string][]flow.ResolvedDelivery) []sends.Result {
+	store := context.WithoutCancel(ctx)
+	results := make([]sends.Result, 0)
+	for _, key := range slices.Sorted(maps.Keys(resolved)) {
+		for _, del := range resolved[key] {
+			res := s.deliver(ctx, deliveryFor(tenantID, del))
+			if err := s.sends.Record(store, sendID, len(results), res); err != nil {
+				s.log.Error("record send result", "send_id", sendID, "error", err)
 			}
+			results = append(results, res)
 		}
-		_, sendErr = s.registry.DispatchPush(ctx, to, content.Title, content.Body, data)
-	default:
-		sendErr = fmt.Errorf("unsupported channel: %s", ch)
 	}
+	return results
+}
 
-	if sendErr != nil {
-		result.Status = "failed"
-		result.Error = sendErr.Error()
-		s.log.Error("dispatch failed", "channel", ch, "receiver", to, "error", sendErr)
-	} else {
-		result.Status = "sent"
-		s.log.Info("dispatch success", "channel", ch, "receiver", to)
+// handleGetSend answers GET /sends/{id} with the latest status of each result.
+func (s *Server) handleGetSend(w http.ResponseWriter, r *http.Request) {
+	send, err := s.sends.Get(r.Context(), chi.URLParam(r, "id"))
+	if errors.Is(err, sends.ErrNotFound) {
+		errJSON(w, http.StatusNotFound, "send not found")
+		return
 	}
+	if err != nil {
+		s.log.Error("get send", "error", err)
+		errJSON(w, http.StatusInternalServerError, "internal error")
+		return
+	}
+	writeJSON(w, http.StatusOK, responseFor(send.ID, send.Status, send.Results))
+}
 
-	return result
+func responseFor(id, status string, results []sends.Result) sendResponse {
+	out := sendResponse{ID: id, Status: status, Results: make([]sendDeliveryResult, 0, len(results))}
+	for _, r := range results {
+		out.Results = append(out.Results, sendDeliveryResult{
+			Receiver: r.Receiver, Channel: r.Channel, Status: string(r.Status), ErrorCode: string(r.ErrorCode), Error: r.Error,
+		})
+	}
+	return out
 }
