@@ -19,6 +19,9 @@ services:
   api:
     build: .
     container_name: nexxnotify-api
+    # Settings come from .env (see .env.example). Outside dev mode the API
+    # refuses to start without NEXXNOTIFY_ENCRYPTION_KEY and NEXXNOTIFY_PUBLIC_KEY
+    # or NEXXNOTIFY_API_KEY; ./deploy.sh checks them before starting.
     env_file:
       - path: .env
         required: false

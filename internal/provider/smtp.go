@@ -176,8 +176,10 @@ func (p *SMTP) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, err
 	if err := w.Close(); err != nil {
 		return SendResult{}, fmt.Errorf("smtp: close data: %w", err)
 	}
+	// The server accepted the message when DATA closed. A failed QUIT cannot
+	// undo that, and reporting it as a failure would invite a second send.
 	if err := client.Quit(); err != nil {
-		return SendResult{}, fmt.Errorf("smtp: quit: %w", err)
+		slog.Warn("smtp: quit after the message was accepted", "error", err)
 	}
 
 	return SendResult{OK: true}, nil

@@ -77,15 +77,49 @@ bootstrap_env() {
   rm -f "$ENV_FILE.bak"
 }
 
+# env_value KEY prints KEY's value from the env file (empty when unset).
+env_value() {
+  grep -E "^$1=" "$ENV_FILE" | head -n1 | cut -d= -f2- | sed -E 's/^"(.*)"$/\1/' || true
+}
+
+# set_env_value KEY VALUE replaces KEY's line, or appends it.
+set_env_value() {
+  if grep -qE "^$1=" "$ENV_FILE"; then
+    sed -i.bak -E "s|^$1=.*|$1=$2|" "$ENV_FILE"
+    rm -f "$ENV_FILE.bak"
+  else
+    printf '%s=%s\n' "$1" "$2" >> "$ENV_FILE"
+  fi
+}
+
+# ensure_security checks what nexxnotify needs to start outside dev mode: a way
+# to authenticate nexxauth, and a key for the provider credentials it stores.
+ensure_security() {
+  if [ "$(env_value NEXXNOTIFY_DEV_MODE)" = "true" ]; then
+    fail "NEXXNOTIFY_DEV_MODE=true in $ENV_FILE — dev mode trusts every caller; set it to false on a server"
+  fi
+
+  if [ -z "$(env_value NEXXNOTIFY_PUBLIC_KEY)$(env_value NEXXNOTIFY_PUBLIC_KEY_FILE)$(env_value NEXXNOTIFY_API_KEY)" ]; then
+    fail "Set NEXXNOTIFY_PUBLIC_KEY (nexxauth's public signing key) or NEXXNOTIFY_API_KEY in $ENV_FILE — nexxnotify will not start without one"
+  fi
+
+  if [ -z "$(env_value NEXXNOTIFY_ENCRYPTION_KEY)" ]; then
+    require_cmd openssl
+    set_env_value NEXXNOTIFY_ENCRYPTION_KEY "$(openssl rand -base64 32)"
+    warn "Generated NEXXNOTIFY_ENCRYPTION_KEY in $ENV_FILE. Back it up: without it the stored provider credentials cannot be read."
+  fi
+}
+
 ensure_env() {
   [ -f "$ENV_FILE" ] || bootstrap_env
   chmod 600 "$ENV_FILE"
 
   # Required for email sending
   for key in SMTP_HOST SMTP_USERNAME SMTP_PASSWORD; do
-    value="$(grep -E "^${key}=" "$ENV_FILE" | head -n1 | cut -d= -f2- || true)"
-    [ -n "$value" ] || fail "$key is empty in $ENV_FILE — set it (copy your local .env to the server)"
+    [ -n "$(env_value "$key")" ] || fail "$key is empty in $ENV_FILE — set it (copy your local .env to the server)"
   done
+
+  ensure_security
 
   # Inside the compose network the DB host is "postgres:5432", not "localhost:5433".
   if grep -q '^DATABASE_URL=.*@localhost:[0-9]*' "$ENV_FILE"; then

@@ -103,12 +103,27 @@ func TestRecipientRefusal(t *testing.T) {
 }
 
 func TestResendFailure(t *testing.T) {
-	err := resendFailure(422, []byte(`{"name":"validation_error","message":"Invalid `+"`to`"+` field."}`))
-	if code, _ := Classify(err); code != InvalidRecipient {
-		t.Fatalf("invalid to = %q", code)
+	tests := []struct {
+		name   string
+		status int
+		body   string
+		want   ErrorCode
+	}{
+		{"bad to field", 422, `{"name":"validation_error","message":"Invalid ` + "`to`" + ` field. The email address needs to follow the ` + "`email@example.com`" + ` format."}`, InvalidRecipient},
+		{"to field in words", 422, `{"name":"validation_error","message":"The to field is required."}`, InvalidRecipient},
+		{"subject too long", 422, `{"name":"validation_error","message":"Subject is too long."}`, Undeliverable},
+		{"from domain not verified", 422, `{"name":"validation_error","message":"The domain is not verified. Please add and verify your domain to send."}`, Undeliverable},
+		{"bad key", 401, `{"name":"missing_api_key","message":"Missing API key in the authorization header"}`, Undeliverable},
 	}
-	err = resendFailure(401, []byte(`{"name":"missing_api_key","message":"Missing API key in the authorization header"}`))
-	if code, _ := Classify(err); code != Undeliverable || strings.Contains(err.Error(), "authorization header") {
-		t.Fatalf("auth error = %q, %v", code, err)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			err := resendFailure(tt.status, []byte(tt.body))
+			if code, _ := Classify(err); code != tt.want {
+				t.Fatalf("code = %q, want %q (%v)", code, tt.want, err)
+			}
+			if tt.want == Undeliverable && strings.Contains(err.Error(), "authorization header") {
+				t.Fatalf("provider wording leaked: %v", err)
+			}
+		})
 	}
 }

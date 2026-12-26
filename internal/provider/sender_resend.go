@@ -6,7 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
-	"strings"
+	"regexp"
 	"time"
 )
 
@@ -81,12 +81,16 @@ type resendError struct {
 	Message string `json:"message"`
 }
 
+// resendToField matches Resend naming the recipient field in a validation
+// error ("Invalid `to` field. ..."), and nothing else that merely contains "to".
+var resendToField = regexp.MustCompile("(?i)(`to`|\\bto field\\b)")
+
 // resendFailure keeps the provider's wording out of the error unless it is a
-// recipient problem: a 422 validation error on the address.
+// recipient problem: a 422 validation error on the "to" field.
 func resendFailure(status int, body []byte) error {
 	var apiErr resendError
 	if err := json.Unmarshal(body, &apiErr); err == nil && status == http.StatusUnprocessableEntity &&
-		apiErr.Name == "validation_error" && strings.Contains(strings.ToLower(apiErr.Message), "to") {
+		apiErr.Name == "validation_error" && resendToField.MatchString(apiErr.Message) {
 		return fmt.Errorf("resend: %w", &Rejection{Code: InvalidRecipient, Reason: apiErr.Message})
 	}
 	return fmt.Errorf("resend: API error %d: %s", status, apiErr.Name)
