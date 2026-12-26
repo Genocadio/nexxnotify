@@ -1,0 +1,18 @@
+# Freebuff workspace & file-picker shield for nexxnotify (mirrors .ignore)
+bin/
+build/
+dist/
+coverage/
+*.out
+.idea/
+.vscode/
+.git/
+.freebuff/
+go.sum
+**/*.lock
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+**/.DS_Store

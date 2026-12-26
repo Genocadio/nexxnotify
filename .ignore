@@ -1,0 +1,18 @@
+# Agent context filter — read by ripgrep (Claude Code, OpenCode, Freebuff search)
+bin/
+build/
+dist/
+coverage/
+*.out
+.idea/
+.vscode/
+.git/
+.freebuff/
+go.sum
+**/*.lock
+.env
+.env.*
+!.env.example
+**/*.pem
+**/*.key
+**/.DS_Store

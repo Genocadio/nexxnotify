@@ -1,0 +1,119 @@
+{
+  "$schema": "https://opencode.ai/config.json",
+  "permissions": [
+    {
+      "action": "read",
+      "resource": "*bin/*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*build/*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*dist/*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*coverage/*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.idea/*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.git/*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.freebuff/*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*go.sum",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.lock",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.env",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.env.*",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.pem",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.key",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.DS_Store",
+      "effect": "deny"
+    },
+    {
+      "action": "read",
+      "resource": "*.env.example",
+      "effect": "allow"
+    },
+    {
+      "action": "read",
+      "resource": "*.env.prod.example",
+      "effect": "allow"
+    },
+    {
+      "action": "edit",
+      "resource": "*go.sum",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*internal/db/*.sql.go",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*internal/db/models.go",
+      "effect": "deny"
+    },
+    {
+      "action": "edit",
+      "resource": "*internal/db/db.go",
+      "effect": "deny"
+    }
+  ],
+  "watcher": {
+    "ignore": [
+      "**/bin/**",
+      "**/build/**",
+      "**/dist/**",
+      "**/coverage/**",
+      "**/.idea/**",
+      "**/.git/**",
+      "**/.freebuff/**",
+      "**/go.sum",
+      "**/*.lock",
+      "**/.DS_Store"
+    ]
+  }
+}

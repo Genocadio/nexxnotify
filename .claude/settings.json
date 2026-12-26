@@ -1,0 +1,31 @@
+{
+  "permissions": {
+    "deny": [
+      "Read(bin/**)",
+      "Read(build/**)",
+      "Read(dist/**)",
+      "Read(coverage/**)",
+      "Read(.idea/**)",
+      "Read(.git/**)",
+      "Read(.freebuff/**)",
+      "Read(go.sum)",
+      "Read(**/*.lock)",
+      "Read(**/.env)",
+      "Read(**/.env.local)",
+      "Read(**/.env.*.local)",
+      "Read(**/.env.prod)",
+      "Read(**/.env.production)",
+      "Read(**/.env.staging)",
+      "Read(**/.env.development)",
+      "Read(**/.env.test)",
+      "Read(**/.env.local-backup)",
+      "Read(**/*.pem)",
+      "Read(**/*.key)",
+      "Read(**/.DS_Store)",
+      "Edit(go.sum)",
+      "Edit(internal/db/*.sql.go)",
+      "Edit(internal/db/models.go)",
+      "Edit(internal/db/db.go)"
+    ]
+  }
+}
