@@ -78,20 +78,22 @@ func (s *Server) providerReady(ctx context.Context, channel, tenantID string) (b
 // switchOffUnready turns off every channel in scope left with no provider, so
 // adding a provider back never turns a channel on by itself.
 func (s *Server) switchOffUnready(ctx context.Context, scope notifyconfig.Scope) error {
-	settings, err := s.config.ChannelSettings(ctx, scope)
+	// Only the scope's own switches: a tenant inheriting the global one is
+	// left inheriting.
+	own, err := s.config.OwnSwitches(ctx, scope)
 	if err != nil {
 		return err
 	}
-	for _, cs := range settings {
-		if !cs.Enabled {
+	for channel, on := range own {
+		if !on {
 			continue
 		}
-		ready, err := s.providerReady(ctx, cs.Channel, scope.TenantID)
+		ready, err := s.providerReady(ctx, channel, scope.TenantID)
 		if err != nil {
 			return err
 		}
 		if !ready {
-			if err := s.config.SetChannel(ctx, scope, cs.Channel, false); err != nil {
+			if err := s.config.SetChannel(ctx, scope, channel, false); err != nil {
 				return err
 			}
 		}

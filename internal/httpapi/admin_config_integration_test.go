@@ -178,3 +178,24 @@ func TestIntegration_SMTPProfileSecurityValidated(t *testing.T) {
 	id, _ := body["id"].(string)
 	doReq(t, env, "DELETE", "/admin/profiles/"+id+"?scope=global", nil)
 }
+
+// A tenant that never set a channel follows the global switch, as its sends do;
+// its own setting then wins.
+func TestIntegration_TenantInheritsGlobalSwitch(t *testing.T) {
+	env := setupTestEnv(t)
+	tenant := fmt.Sprintf("t%s", uid())
+	query := "scope=tenant&tenant_id=" + tenant
+	addGlobalPushProfile(t, env)
+	t.Cleanup(func() { putChannel(t, env, "push", map[string]any{"scope": "global", "enabled": false}) })
+
+	if code := putChannel(t, env, "push", map[string]any{"scope": "global", "enabled": true}); code != 200 {
+		t.Fatalf("global push on: %d", code)
+	}
+	wantState(t, env, query, "push", true, true)
+
+	if code := putChannel(t, env, "push", map[string]any{"scope": "tenant", "tenant_id": tenant, "enabled": false}); code != 200 {
+		t.Fatalf("tenant push off: %d", code)
+	}
+	wantState(t, env, query, "push", false, true)
+	wantState(t, env, "scope=global", "push", true, true)
+}
