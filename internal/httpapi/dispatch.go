@@ -65,6 +65,11 @@ func (s *Server) deliver(ctx context.Context, d delivery) sends.Result {
 		s.log.Error("resolve provider profile", "channel", d.channel, "tenant_id", d.tenantID, "error", err)
 		return failed(res, provider.Undeliverable, "internal error")
 	}
+	if prof == nil {
+		if _, ok := s.registry.Default(provider.Channel(apiChannel(d.channel))); !ok {
+			return skipped(res, "channel disabled: no provider configured")
+		}
+	}
 	sent, err := s.send(ctx, prof, d)
 	if err != nil {
 		code, reason := provider.Classify(err)
@@ -166,4 +171,12 @@ func stringData(data map[string]any) map[string]string {
 		out[k] = fmt.Sprintf("%v", v)
 	}
 	return out
+}
+
+// apiChannel names a delivery channel as settings and providers do (fcm is push).
+func apiChannel(channel string) string {
+	if channel == "fcm" {
+		return "push"
+	}
+	return channel
 }

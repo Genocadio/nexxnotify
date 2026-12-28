@@ -45,8 +45,8 @@ func (s *Store) SetPolicy(ctx context.Context, p Policy) error {
 	return nil
 }
 
-// ChannelSettings lists every channel in a scope. A channel never set is off,
-// except email in the global scope.
+// ChannelSettings lists every channel's stored switch in a scope. A channel
+// never set is off. Whether a provider backs it is the caller's to add.
 func (s *Store) ChannelSettings(ctx context.Context, scope Scope) ([]ChannelSetting, error) {
 	rows, err := s.queries.ListChannelSettings(ctx, db.ListChannelSettingsParams{Scope: scope.Name(), TenantID: scope.tenant()})
 	if err != nil {
@@ -58,11 +58,7 @@ func (s *Store) ChannelSettings(ctx context.Context, scope Scope) ([]ChannelSett
 	}
 	out := make([]ChannelSetting, 0, len(channels))
 	for _, ch := range channels {
-		enabled, ok := set[ch]
-		if !ok {
-			enabled = ch == "email" && scope.TenantID == ""
-		}
-		out = append(out, ChannelSetting{Channel: ch, Enabled: enabled})
+		out = append(out, ChannelSetting{Channel: ch, Enabled: set[ch]})
 	}
 	return out, nil
 }
@@ -81,7 +77,7 @@ func (s *Store) SetChannel(ctx context.Context, scope Scope, channel string, ena
 }
 
 // ChannelEnabled applies a tenant's own setting when it has one, else the
-// global one; email is on and the others off when neither is set.
+// global one; a channel set in neither is off.
 func (s *Store) ChannelEnabled(ctx context.Context, channel, tenantID string) (bool, error) {
 	scopes := []Scope{{}}
 	if tenantID != "" {
@@ -98,5 +94,5 @@ func (s *Store) ChannelEnabled(ctx context.Context, channel, tenantID string) (b
 			return false, fmt.Errorf("get channel setting: %w", err)
 		}
 	}
-	return channel == "email", nil
+	return false, nil
 }

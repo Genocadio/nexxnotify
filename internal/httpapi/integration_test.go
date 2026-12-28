@@ -183,21 +183,14 @@ func TestIntegration_Send_VariablesOnly(t *testing.T) {
 		t.Fatalf("expected 2 delivery results, got %d: %v", len(results), results)
 	}
 
-	// Both should be "failed" (no provider configured) — that's fine, the routing is correct
+	// Both are skipped: no provider is configured, so no channel is on.
 	channelsSeen := map[string]bool{}
 	for _, r := range results {
 		delivery := r.(map[string]any)
 		ch := delivery["channel"].(string)
 		channelsSeen[ch] = true
-		switch ch {
-		case "email":
-			if delivery["status"] != "failed" {
-				t.Errorf("channel %s: expected status 'failed' (no provider), got %v", ch, delivery["status"])
-			}
-		case "sms":
-			if delivery["status"] != "skipped" {
-				t.Errorf("channel %s: expected status 'skipped' (channel disabled by default), got %v", ch, delivery["status"])
-			}
+		if delivery["status"] != "skipped" {
+			t.Errorf("channel %s: expected status 'skipped' (no provider, so off), got %v", ch, delivery["status"])
 		}
 	}
 	if !channelsSeen["sms"] {

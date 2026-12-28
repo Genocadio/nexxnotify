@@ -55,10 +55,13 @@ func ValidChannel(channel string) bool {
 	return slices.Contains(channels, channel)
 }
 
-// ChannelSetting says whether a channel is on in a scope.
+// ChannelSetting says whether a channel is on in a scope, and whether
+// anything could send it. A channel can be on with no provider: its sends then
+// fail, so the console warns about it.
 type ChannelSetting struct {
-	Channel string `json:"channel"`
-	Enabled bool   `json:"enabled"`
+	Channel     string `json:"channel"`
+	Enabled     bool   `json:"enabled"`
+	HasProvider bool   `json:"has_provider"`
 }
 
 // Policy says whether a tenant may manage its own provider credentials.

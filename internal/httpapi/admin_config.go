@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -8,6 +9,7 @@ import (
 	"github.com/go-chi/chi/v5"
 
 	"github.com/nexxserve/nexxnotify/internal/notifyconfig"
+	"github.com/nexxserve/nexxnotify/internal/provider"
 )
 
 type configSnapshot struct {
@@ -37,6 +39,15 @@ func (s *Server) handleGetAdminConfig(w http.ResponseWriter, r *http.Request) {
 		s.serverError(w, "list profiles", err)
 		return
 	}
+	for i := range channels {
+		ready, err := s.providerReady(r.Context(), channels[i].Channel, scope.TenantID)
+		if err != nil {
+			s.serverError(w, "check channel provider", err)
+			return
+		}
+		// A channel with nothing to send through is off, whatever its switch says.
+		channels[i].HasProvider, channels[i].Enabled = ready, channels[i].Enabled && ready
+	}
 	resp := configSnapshot{Scope: scope.Name(), Channels: channels, Profiles: profiles, ProviderCatalog: notifyconfig.Catalog()}
 	if scope.TenantID != "" {
 		policy, err := s.config.Policy(r.Context(), scope.TenantID)
@@ -47,6 +58,45 @@ func (s *Server) handleGetAdminConfig(w http.ResponseWriter, r *http.Request) {
 		resp.TenantID, resp.Policy = &scope.TenantID, &policy
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// providerReady reports whether a send on channel could go anywhere: through
+// an enabled stored profile (the tenant's own, else a global one) or a provider
+// configured in the environment.
+func (s *Server) providerReady(ctx context.Context, channel, tenantID string) (bool, error) {
+	channel = apiChannel(channel)
+	if _, ok := s.registry.Default(provider.Channel(channel)); ok {
+		return true, nil
+	}
+	prof, err := s.config.Resolve(ctx, channel, tenantID)
+	if err != nil {
+		return false, err
+	}
+	return prof != nil, nil
+}
+
+// switchOffUnready turns off every channel in scope left with no provider, so
+// adding a provider back never turns a channel on by itself.
+func (s *Server) switchOffUnready(ctx context.Context, scope notifyconfig.Scope) error {
+	settings, err := s.config.ChannelSettings(ctx, scope)
+	if err != nil {
+		return err
+	}
+	for _, cs := range settings {
+		if !cs.Enabled {
+			continue
+		}
+		ready, err := s.providerReady(ctx, cs.Channel, scope.TenantID)
+		if err != nil {
+			return err
+		}
+		if !ready {
+			if err := s.config.SetChannel(ctx, scope, cs.Channel, false); err != nil {
+				return err
+			}
+		}
+	}
+	return nil
 }
 
 func (s *Server) handlePutChannelSetting(w http.ResponseWriter, r *http.Request) {
@@ -63,6 +113,17 @@ func (s *Server) handlePutChannelSetting(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	channel := strings.ToLower(strings.TrimSpace(chi.URLParam(r, "channel")))
+	if req.Enabled && notifyconfig.ValidChannel(channel) {
+		ready, err := s.providerReady(r.Context(), channel, scope.TenantID)
+		if err != nil {
+			s.serverError(w, "check channel provider", err)
+			return
+		}
+		if !ready {
+			errJSON(w, http.StatusConflict, "configure and enable a "+channel+" provider before turning the channel on")
+			return
+		}
+	}
 	if err := s.config.SetChannel(r.Context(), scope, channel, req.Enabled); err != nil {
 		s.configError(w, "save channel setting", err)
 		return
@@ -97,6 +158,10 @@ func (s *Server) handleUpsertProfile(w http.ResponseWriter, r *http.Request) {
 		s.configError(w, "save profile", err)
 		return
 	}
+	if err := s.switchOffUnready(r.Context(), scope); err != nil {
+		s.serverError(w, "switch off channels without a provider", err)
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true, "id": id})
 }
 
@@ -107,6 +172,10 @@ func (s *Server) handleDeleteProfile(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := s.config.DeleteProfile(r.Context(), chi.URLParam(r, "id"), scope); err != nil {
 		s.configError(w, "delete profile", err)
+		return
+	}
+	if err := s.switchOffUnready(r.Context(), scope); err != nil {
+		s.serverError(w, "switch off channels without a provider", err)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"ok": true})

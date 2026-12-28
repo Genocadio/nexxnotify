@@ -1,5 +1,6 @@
 # -- build stage --
-FROM golang:latest AS build
+# Keep in step with the go directive in go.mod.
+FROM golang:1.26.6 AS build
 
 RUN apt-get update && apt-get install -y --no-install-recommends git && rm -rf /var/lib/apt/lists/*
 
