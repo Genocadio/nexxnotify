@@ -25,12 +25,25 @@ func NewSMTP(cfg config.SMTPConfig) *SMTP {
 
 func (p *SMTP) Name() string { return "smtp" }
 
+// security is the configured mode, else implicit TLS on 465 and STARTTLS on
+// any other port.
+func (p *SMTP) security() string {
+	if p.cfg.Security != "" {
+		return p.cfg.Security
+	}
+	if p.cfg.Port == 465 {
+		return config.SMTPImplicitTLS
+	}
+	return config.SMTPStartTLS
+}
+
 func (p *SMTP) Channels() []ChannelStatus {
 	settings := map[string]string{}
 	if p.cfg.Host != "" {
 		settings = map[string]string{
 			"host":     p.cfg.Host,
 			"port":     fmt.Sprintf("%d", p.cfg.Port),
+			"security": p.security(),
 			"username": p.cfg.Username,
 			"password": Mask(p.cfg.Password),
 			"from":     p.cfg.From,
@@ -110,7 +123,8 @@ func (p *SMTP) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, err
 	// Connect to SMTP server
 	addr := fmt.Sprintf("%s:%d", p.cfg.Host, p.cfg.Port)
 
-	// Use TLS if port is 465 (implicit TLS) or STARTTLS for 587/25
+	// Implicit TLS encrypts from the first byte; STARTTLS upgrades below.
+	implicitTLS := p.security() == config.SMTPImplicitTLS
 	var conn net.Conn
 	var err error
 
@@ -119,8 +133,7 @@ func (p *SMTP) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, err
 
 	dialer := &net.Dialer{Timeout: 10 * time.Second}
 
-	if p.cfg.Port == 465 {
-		// Implicit TLS (port 465)
+	if implicitTLS {
 		conn, err = tlsDial(dialer, dialCtx, "tcp", addr)
 	} else {
 		// Plain connection, STARTTLS later
@@ -138,8 +151,7 @@ func (p *SMTP) SendEmail(ctx context.Context, msg EmailMessage) (SendResult, err
 	// the connection after an earlier failure, whose error the caller gets.
 	defer closeQuietly(client)
 
-	// STARTTLS for non-465 ports
-	if p.cfg.Port != 465 {
+	if !implicitTLS {
 		if ok, _ := client.Extension("STARTTLS"); ok {
 			if err := client.StartTLS(&tls.Config{ServerName: p.cfg.Host}); err != nil {
 				return SendResult{}, fmt.Errorf("smtp: starttls: %w", err)

@@ -12,6 +12,7 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgtype"
 
+	"github.com/nexxserve/nexxnotify/internal/config"
 	db "github.com/nexxserve/nexxnotify/internal/db"
 )
 
@@ -96,6 +97,11 @@ func validateProfile(in *ProfileInput) (uuid.UUID, error) {
 	if in.Config == nil {
 		in.Config = map[string]string{}
 	}
+	if in.Provider == "smtp" {
+		if _, _, err := config.SMTPConnection(in.Config["security"], in.Config["port"]); err != nil {
+			return uuid.Nil, fmt.Errorf("%w: %s", ErrInvalid, strings.TrimPrefix(err.Error(), "smtp: "))
+		}
+	}
 	if strings.TrimSpace(in.ID) == "" {
 		return uuid.New(), nil
 	}
@@ -159,6 +165,31 @@ func (s *Store) Resolve(ctx context.Context, channel, tenantID string) (*Resolve
 		return &Resolved{ID: row.ID, Provider: row.Provider, Config: cfg}, nil
 	}
 	return nil, nil
+}
+
+// ProfileForTest returns one of scope's profiles with its credentials in clear
+// and its channel, whether or not it is enabled, so an admin can try it before
+// turning anything on. ErrNotFound means scope has no profile with that id.
+func (s *Store) ProfileForTest(ctx context.Context, id string, scope Scope) (*Resolved, string, error) {
+	parsed, err := uuid.Parse(strings.TrimSpace(id))
+	if err != nil {
+		return nil, "", ErrNotFound
+	}
+	row, err := s.queries.GetProviderProfile(ctx, parsed)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return nil, "", ErrNotFound
+	}
+	if err != nil {
+		return nil, "", fmt.Errorf("get profile: %w", err)
+	}
+	if row.Scope != scope.Name() || row.TenantID != scope.tenant() {
+		return nil, "", ErrNotFound
+	}
+	cfg, err := s.openConfig(row.Config, row.ConfigSealed)
+	if err != nil {
+		return nil, "", fmt.Errorf("profile %s: %w", row.ID, err)
+	}
+	return &Resolved{ID: row.ID, Provider: row.Provider, Config: cfg}, row.Channel, nil
 }
 
 // ProfileConfig returns a profile's credentials in clear, to check the

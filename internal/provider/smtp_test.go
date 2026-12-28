@@ -7,6 +7,7 @@ import (
 	"net"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/nexxserve/nexxnotify/internal/config"
 )
@@ -104,5 +105,24 @@ func TestSMTPRefusedMailboxIsInvalidRecipient(t *testing.T) {
 	_, err := sendTestEmail(t, fakeSMTP(t, "550 no such user", false))
 	if code, _ := Classify(err); code != InvalidRecipient {
 		t.Fatalf("code = %q (%v), want invalid_recipient", code, err)
+	}
+}
+
+// Security, not the port, picks the mode: ssl on any port opens with a TLS
+// handshake, which a plain-text server cannot answer, while starttls on the
+// same kind of server sends.
+func TestSMTPSecuritySSLOnAnyPortUsesImplicitTLS(t *testing.T) {
+	send := func(security string) error {
+		p := NewSMTP(config.SMTPConfig{Host: "127.0.0.1", Port: fakeSMTP(t, "250 OK", false), Security: security, From: "noreply@example.com"})
+		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		_, err := p.SendEmail(ctx, EmailMessage{To: "a@example.com", Subject: "s", TextBody: "b"})
+		return err
+	}
+	if err := send(config.SMTPImplicitTLS); err == nil {
+		t.Fatal("ssl against a plain-text server: want a TLS failure, got success")
+	}
+	if err := send(config.SMTPStartTLS); err != nil {
+		t.Fatalf("starttls against a plain-text server: %v", err)
 	}
 }

@@ -4,13 +4,15 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
-	"strconv"
 	"strings"
 )
 
 type SMTPConfig struct {
-	Host     string
-	Port     int
+	Host string
+	Port int
+	// Security is SMTPStartTLS or SMTPImplicitTLS; empty means implicit TLS on
+	// port 465 and STARTTLS on any other.
+	Security string
 	Username string
 	Password string
 	From     string
@@ -86,18 +88,16 @@ func loadSMTP(getenv Getenv, errs *[]string) SMTPConfig {
 		*errs = append(*errs, fmt.Sprintf("SMTP_HOST is set but %s is missing", strings.Join(missing, " and ")))
 	}
 
-	portStr := envOr(getenv, "SMTP_PORT", "587")
-	port, err := strconv.Atoi(portStr)
-	if err != nil || port <= 0 || port > 65535 {
-		*errs = append(*errs, fmt.Sprintf("SMTP_PORT %q is not a valid port", portStr))
-		port = 0
+	security, port, err := SMTPConnection(getenv("SMTP_SECURITY"), getenv("SMTP_PORT"))
+	if err != nil {
+		*errs = append(*errs, fmt.Sprintf("SMTP_SECURITY/SMTP_PORT: %v", err))
 	}
 
 	if from == "" {
 		from = username
 	}
 
-	return SMTPConfig{Host: host, Port: port, Username: username, Password: password, From: from}
+	return SMTPConfig{Host: host, Port: port, Security: security, Username: username, Password: password, From: from}
 }
 
 func loadResend(getenv Getenv, errs *[]string) ResendConfig {

@@ -12,7 +12,7 @@ type CatalogEntry struct {
 // and Infobip are left out until they can send.
 func Catalog() []CatalogEntry {
 	return []CatalogEntry{
-		{ID: "smtp", Name: "SMTP", Channels: []string{"email"}, Fields: []string{"host", "port", "username", "password", "from"}},
+		{ID: "smtp", Name: "SMTP", Channels: []string{"email"}, Fields: []string{"host", "port", "security", "username", "password", "from"}},
 		{ID: "resend", Name: "Resend", Channels: []string{"email"}, Fields: []string{"api_key", "from"}},
 		{ID: "twilio", Name: "Twilio", Channels: []string{"sms", "whatsapp"}, Fields: []string{"account_sid", "auth_token", "sms_from", "whatsapp_from"}},
 		{ID: "fcm", Name: "FCM", Channels: []string{"push"}, Fields: []string{"project_id", "client_email", "credentials_json"}},

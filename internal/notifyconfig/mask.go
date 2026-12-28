@@ -7,7 +7,8 @@ var secretMarkers = []string{"secret", "password", "token", "key", "credentials"
 
 const maskMarker = "****"
 
-func isSecretKey(key string) bool {
+// IsSecretKey reports whether a profile config key holds a secret value.
+func IsSecretKey(key string) bool {
 	lower := strings.ToLower(key)
 	for _, marker := range secretMarkers {
 		if strings.Contains(lower, marker) {
@@ -23,7 +24,7 @@ func maskConfig(cfg map[string]string) map[string]string {
 	out := make(map[string]string, len(cfg))
 	for k, v := range cfg {
 		switch {
-		case v == "" || !isSecretKey(k):
+		case v == "" || !IsSecretKey(k):
 			out[k] = v
 		case len(v) <= 8:
 			out[k] = maskMarker

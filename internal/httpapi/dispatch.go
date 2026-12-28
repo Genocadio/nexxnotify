@@ -3,8 +3,6 @@ package httpapi
 import (
 	"context"
 	"fmt"
-	"strconv"
-	"strings"
 
 	"github.com/nexxserve/nexxnotify/internal/config"
 	"github.com/nexxserve/nexxnotify/internal/flow"
@@ -123,11 +121,11 @@ func (s *Server) sendWithProfile(ctx context.Context, prof *notifyconfig.Resolve
 	email := provider.EmailMessage{To: d.to, Subject: c.Subject, HTMLBody: htmlOrText(c), TextBody: c.Body}
 	switch {
 	case prof.Provider == "smtp" && d.channel == "email":
-		port, err := smtpPort(cfg["port"])
+		security, port, err := config.SMTPConnection(cfg["security"], cfg["port"])
 		if err != nil {
 			return provider.SendResult{}, err
 		}
-		smtp := provider.NewSMTP(config.SMTPConfig{Host: cfg["host"], Port: port, Username: cfg["username"],
+		smtp := provider.NewSMTP(config.SMTPConfig{Host: cfg["host"], Port: port, Security: security, Username: cfg["username"],
 			Password: cfg["password"], From: firstNonEmpty(cfg["from"], cfg["username"])})
 		return smtp.SendEmail(ctx, email)
 	case prof.Provider == "resend" && d.channel == "email":
@@ -144,18 +142,6 @@ func (s *Server) sendWithProfile(ctx context.Context, prof *notifyconfig.Resolve
 		return fcm.SendPush(ctx, provider.PushMessage{Token: d.to, Title: c.Title, Body: c.Body, Data: stringData(c.Data)})
 	}
 	return provider.SendResult{}, fmt.Errorf("provider %s cannot send %s", prof.Provider, d.channel)
-}
-
-func smtpPort(raw string) (int, error) {
-	raw = strings.TrimSpace(raw)
-	if raw == "" {
-		return 587, nil
-	}
-	port, err := strconv.Atoi(raw)
-	if err != nil || port <= 0 || port > 65535 {
-		return 0, fmt.Errorf("smtp profile: port %q is not valid", raw)
-	}
-	return port, nil
 }
 
 func htmlOrText(c *flow.MessageContent) string {
